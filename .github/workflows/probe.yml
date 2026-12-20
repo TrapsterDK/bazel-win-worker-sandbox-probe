@@ -1,0 +1,51 @@
+name: probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      bazel_version:
+        description: USE_BAZEL_VERSION for Bazelisk
+        default: last_green
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [sandboxed, unsandboxed]
+    runs-on: windows-latest
+    env:
+      USE_BAZEL_VERSION: ${{ inputs.bazel_version }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Java build with persistent workers
+        shell: bash
+        run: |
+          set -x
+          python gen_workspace.py "$RUNNER_TEMP/ws" 4 6 4
+          cd "$RUNNER_TEMP/ws"
+          flags=(--color=no --curses=no --nobuild_runfile_links --worker_verbose)
+          if [[ ${{ matrix.mode }} == sandboxed ]]; then flags+=(--worker_sandboxing); fi
+          bazel --nohome_rc version
+          rc=0
+          bazel --nohome_rc build "${flags[@]}" --keep_going //... >"$RUNNER_TEMP/clean.log" 2>&1 || rc=$?
+          echo "clean build exit $rc"
+          tail -n 15 "$RUNNER_TEMP/clean.log"
+          grep -m5 -E "Permission denied|PREPARE_FAILURE|IOException while preparing" "$RUNNER_TEMP/clean.log" || true
+          # Change an API at the bottom so its header jar and every dependent recompile.
+          echo "class Extra {}" >> l0/lib0/src/C0.java
+          rc=0
+          bazel --nohome_rc build "${flags[@]}" --keep_going //... >"$RUNNER_TEMP/incr.log" 2>&1 || rc=$?
+          echo "incremental build exit $rc"
+          tail -n 15 "$RUNNER_TEMP/incr.log"
+          grep -m5 -E "Permission denied|PREPARE_FAILURE|IOException while preparing" "$RUNNER_TEMP/incr.log" || true
+          grep -c "Permission denied" "$RUNNER_TEMP/clean.log" "$RUNNER_TEMP/incr.log" || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.mode }}
+          path: ${{ runner.temp }}/*.log
