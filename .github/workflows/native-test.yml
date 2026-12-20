@@ -1,0 +1,51 @@
+# Runs the Windows native file tests with and without the DeletePath change.
+name: native-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit with the change and its test
+        required: true
+      base:
+        description: Commit whose src/main/native/windows/file.cc is the baseline
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base, fix]
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          "BAZEL_SH=C:\msys64\usr\bin\bash.exe" >> $env:GITHUB_ENV
+          C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed zip unzip patch diffutils
+      - uses: actions/checkout@v4
+        with:
+          repository: TrapsterDK/bazel
+          ref: ${{ inputs.sha }}
+          path: src
+          fetch-depth: 0
+      - if: matrix.arm == 'base'
+        shell: bash
+        working-directory: src
+        run: |
+          git fetch -q https://github.com/bazelbuild/bazel.git ${{ inputs.base }} || true
+          git checkout ${{ inputs.base }} -- src/main/native/windows/file.cc src/main/native/windows/file.h
+          git status --short
+      - shell: bash
+        working-directory: src
+        run: |
+          set +e
+          bazel --output_user_root=C:/bb test --color=no --curses=no --test_output=errors \
+            --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1 --repo_env=BAZEL_WINDOWS_SDK_EULA=1 \
+            //src/test/native/windows:file_test 2>&1 | tail -60
+          echo "RESULT ${{ matrix.arm }}: exit ${PIPESTATUS[0]}"
