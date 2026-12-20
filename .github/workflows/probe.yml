@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [sandboxed, unsandboxed]
+        mode: [nomultiplex, multiplexsandbox, pathmapping]
     runs-on: windows-latest
     env:
       USE_BAZEL_VERSION: ${{ inputs.bazel_version }}
@@ -29,7 +29,11 @@ jobs:
           python gen_workspace.py "$RUNNER_TEMP/ws" 4 6 4
           cd "$RUNNER_TEMP/ws"
           flags=(--color=no --curses=no --nobuild_runfile_links --worker_verbose)
-          if [[ ${{ matrix.mode }} == sandboxed ]]; then flags+=(--worker_sandboxing); fi
+          case ${{ matrix.mode }} in
+            nomultiplex) flags+=(--worker_sandboxing --noworker_multiplex) ;;
+            multiplexsandbox) flags+=(--worker_sandboxing --experimental_worker_multiplex_sandboxing) ;;
+            pathmapping) flags+=(--experimental_output_paths=strip) ;;
+          esac
           bazel --nohome_rc version
           rc=0
           bazel --nohome_rc build "${flags[@]}" --keep_going //... >"$RUNNER_TEMP/clean.log" 2>&1 || rc=$?
@@ -44,6 +48,19 @@ jobs:
           tail -n 15 "$RUNNER_TEMP/incr.log"
           grep -m5 -E "Permission denied|PREPARE_FAILURE|IOException while preparing" "$RUNNER_TEMP/incr.log" || true
           grep -c "Permission denied" "$RUNNER_TEMP/clean.log" "$RUNNER_TEMP/incr.log" || true
+          ob=$(bazel --nohome_rc info output_base)
+          ls "$ob/bazel-workers" | head -20
+          python - "$ob/bazel-workers" <<'PY'
+          import os, sys
+          n = size = 0
+          for root, dirs, files in os.walk(sys.argv[1]):
+              for f in files:
+                  p = os.path.join(root, f)
+                  st = os.lstat(p)
+                  n += 1
+                  size += st.st_size
+          print("files", n, "bytes", size)
+          PY
       - if: always()
         uses: actions/upload-artifact@v4
         with:
